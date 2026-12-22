@@ -199,7 +199,7 @@ footer{text-align:center;padding:25px 20px 32px;color:#6e6268;font-size:9px;lett
  const snow=$('snow');for(let i=0;i<22;i++){const f=document.createElement('span');f.className='flake';f.textContent='❄';f.style.setProperty('--x',(Math.random()*100)+'%');f.style.setProperty('--s',(9+Math.random()*8)+'px');f.style.setProperty('--o',(0.28+Math.random()*.38).toFixed(2));f.style.setProperty('--t',(13+Math.random()*12)+'s');f.style.setProperty('--d',(-Math.random()*24)+'s');f.style.setProperty('--w',(Math.random()*46-23)+'px');snow.appendChild(f)}
 
  function status(t,error=false){const s=$('status');s.textContent=error?'':t;s.className=error?'status':'status show'}
- $('pasteBtn').addEventListener('click',async()=>{try{$('videoUrl').value=await navigator.clipboard.readText();$('videoUrl').dispatchEvent(new Event('input'))}catch(e){status('Clipboard access is unavailable. Paste your link into the field.',true)}});
+
 (function setup(){
  const btn=$('downloadBtn'), field=$('videoUrl'), link=$('saveVideo');
  const direct=document.createElement('a');
@@ -260,24 +260,57 @@ footer{text-align:center;padding:25px 20px 32px;color:#6e6268;font-size:9px;lett
    if(job===task&&btn.textContent==='LOADING PREVIEW…')status(String(data.author?.unique_id?'@'+data.author.unique_id:data.title||'MP4').slice(0,80));
  }
  function reset(){
-   direct.remove();btn.style.removeProperty('display');job?.abort();job=null;warm?.remove();preview.hidden=true;preview.replaceChildren();
+   direct.onclick=null;direct.removeAttribute("href");direct.removeAttribute("download");direct.remove();btn.style.removeProperty('display');job?.abort();job=null;warm?.remove();preview.hidden=true;preview.replaceChildren();
    if(objectURL) URL.revokeObjectURL(objectURL);
    objectURL=null;link.hidden=true;link.removeAttribute('href');
    $('status').className='status';btn.disabled=false;btn.textContent='DOWNLOAD';
  }
- field.addEventListener('input',reset);
+ let revision=0;
+ function pasted(text){
+   const links=String(text).match(/https?:\/\/[^\s<>"']+/gi)||[];
+   return links.filter(s=>/^https?:\/\/(?:[\w-]+\.)*tiktok\.com\//i.test(s)).pop()?.replace(/[.,;)\]]+$/,'')||'';
+ }
+ function replaceValue(text){
+   field.value=pasted(text);
+   field.dispatchEvent(new Event('input',{bubbles:true}));
+   if(!field.value)field.focus();
+ }
+ field.addEventListener('input',()=>{revision++;reset()});
+ field.addEventListener('paste',e=>{
+   if(!e.clipboardData)return;
+   e.preventDefault();replaceValue(e.clipboardData.getData('text/plain'));
+ });
+ $('pasteBtn').addEventListener('click',async()=>{
+   replaceValue('');
+   const version=revision;
+   try{
+     const text=await navigator.clipboard.readText();
+     if(revision===version)replaceValue(text);
+   }catch{if(revision===version)field.focus()}
+ });
+ let selected='';
+ function guard(e){
+   if(field.value!==selected||!job||job.signal.aborted){
+     e.preventDefault();e.stopImmediatePropagation();reset();
+   }
+ }
+ direct.addEventListener('click',guard,true);
+ link.addEventListener('click',guard,true);
+
  window.addEventListener('pagehide',reset);
  const allowed=(u,domains)=>u.protocol==='https:'&&!u.username&&!u.password&&!u.port&&domains.some(d=>u.hostname===d||u.hostname.endsWith('.'+d));
  btn.addEventListener('click',async()=>{
    reset();
    let u;
    try{
-     u=new URL(field.value.match(/https?:\/\/[^\s?#]+/i)[0]);
+     u=new URL(pasted(field.value));u.search='';u.hash='';
      u.protocol='https:';
      if(!allowed(u,['tiktok.com'])||u.pathname==='/')throw Error();
    }catch{status('Paste a public TikTok video link, including https://.',true);field.focus();return}
+   selected=field.value=u.href;
+   const expected=u.pathname.match(/\/(?:video|v)\/(\d{8,24})(?:[/.]|$)/)?.[1];
    const task=job=new AbortController();
-   const options={signal:task.signal,credentials:'omit',referrerPolicy:'no-referrer'};
+   const options={cache:'no-store',signal:task.signal,credentials:'omit',referrerPolicy:'no-referrer'};
    let timer;
    btn.disabled=true;btn.textContent='FINDING VIDEO…';
    try{
@@ -307,6 +340,7 @@ footer{text-align:center;padding:25px 20px 32px;color:#6e6268;font-size:9px;lett
          if(job!==task)return;
          if(result.data?.images?.length){break}
          if(Number(result.code)===0&&(result.data?.hdplay||result.data?.play)){
+           if(expected&&String(result.data.id)!==expected)continue;
            data=result.data;break;
          }
        }catch(e){
@@ -315,7 +349,7 @@ footer{text-align:center;padding:25px 20px 32px;color:#6e6268;font-size:9px;lett
        }
      }
      if(job!==task)return;
-     if(!data)throw Error();
+     if(!data)throw Error();if(selected!==field.value){reset();return}
      const media=new URL(data.hdplay||data.play,'https://www.tikwm.com');
      if(!allowed(media,['tikwm.com','tiktok.com','tiktokcdn.com','tiktokcdn-us.com','tiktokcdn-eu.com','tiktokv.com','tiktokv.us','byteoversea.com','ibytedtos.com']))throw Error();
      clearTimeout(timer);
@@ -323,6 +357,7 @@ footer{text-align:center;padding:25px 20px 32px;color:#6e6268;font-size:9px;lett
      btn.textContent='LOADING PREVIEW…';
      await Promise.race([showCover(data,task).catch(()=>{}),new Promise(resolve=>setTimeout(resolve,6500))]);
      if(job!==task)return;
+     if(selected!==field.value){reset();return}
      const filename='TikTok-'+String(data.id||'video').replace(/[^0-9a-z_-]/gi,'')+'.mp4';
      link.href=media.href;link.target='_blank';link.removeAttribute('download');
      link.hidden=false;link.textContent='Open source MP4 ↗';
