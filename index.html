@@ -179,7 +179,8 @@ footer{text-align:center;padding:25px 20px 32px;color:#6e6268;font-size:9px;lett
   <div class="urlrow"><input id="videoUrl" type="url" inputmode="url" placeholder="PASTE A TIKTOK VIDEO LINK" aria-label="Video URL"><button class="btn" id="pasteBtn">PASTE</button></div>
   <div hidden id="preview" style="margin-top:14px;text-align:center"></div>
   <button class="primary" id="downloadBtn">DOWNLOAD</button>
-  <p style="font:13px/1.55 system-ui;color:#dfc0c9;text-align:center;margin:14px 0 0">Downloading shares the public link with a third-party service. Only save videos you own or have permission to download.</p><div class="status" id="status" role="status" aria-live="polite"></div><div style="text-align:center"><a id="saveVideo" hidden target="_blank" rel="noopener noreferrer" style="color:#ffacbb;line-height:3;text-decoration:underline"></a></div>
+  <div class="status" id="status" role="status" aria-live="polite"></div><div style="text-align:center"><a id="saveVideo" hidden target="_blank" rel="noopener noreferrer" style="color:#ffacbb;line-height:3;text-decoration:underline"></a></div>
+  <p style="font:13px/1.55 system-ui;color:#dfc0c9;text-align:center;margin:14px 0 0">Preview uses a third-party service. Only save videos you own or have permission to download.</p>
  </section>
  <section class="quality"><div><b>HD</b><small>When available</small></div><div><b>MP4</b><small>Saved unchanged</small></div><div><b>NO WM</b><small>When available</small></div></section>
  <section class="panel about">
@@ -206,12 +207,17 @@ footer{text-align:center;padding:25px 20px 32px;color:#6e6268;font-size:9px;lett
  direct.style.cssText='display:flex;align-items:center;justify-content:center;text-decoration:none;box-sizing:border-box;cursor:pointer';
  direct.referrerPolicy='no-referrer';
  direct.textContent='CONFIRM DOWNLOAD';
- direct.addEventListener('click',e=>{
-   if(e.altKey)return;
-   e.preventDefault();
-   direct.remove();btn.style.removeProperty('display');btn.click();
- });
- let job, objectURL, pending, warm;
+ let job,objectURL,warm;
+ const workerURL=new URL('./download.js',location.href);
+ function controlled(){return navigator.serviceWorker?.controller?.scriptURL===workerURL.href}
+ function manual(){
+   status('Right-click the video link below and choose “Save link as…” to save the same file.');
+ }
+ const streaming=true && location.protocol!=='file:' && navigator.serviceWorker;
+ if(streaming){
+   streaming.register(workerURL.href,{scope:'./'}).catch(()=>{});
+   streaming.addEventListener('message',e=>{if(e.data==='manual-save')manual()});
+ }
  const preview=$('preview');
  function connect(origin){
    warm?.remove();
@@ -254,7 +260,7 @@ footer{text-align:center;padding:25px 20px 32px;color:#6e6268;font-size:9px;lett
    if(job===task&&btn.textContent==='LOADING PREVIEW…')status(String(data.author?.unique_id?'@'+data.author.unique_id:data.title||'MP4').slice(0,80));
  }
  function reset(){
-   direct.remove();btn.style.removeProperty('display');job?.abort();job=null;pending=null;warm?.remove();preview.hidden=true;preview.replaceChildren();
+   direct.remove();btn.style.removeProperty('display');job?.abort();job=null;warm?.remove();preview.hidden=true;preview.replaceChildren();
    if(objectURL) URL.revokeObjectURL(objectURL);
    objectURL=null;link.hidden=true;link.removeAttribute('href');
    $('status').className='status';btn.disabled=false;btn.textContent='DOWNLOAD';
@@ -263,13 +269,6 @@ footer{text-align:center;padding:25px 20px 32px;color:#6e6268;font-size:9px;lett
  window.addEventListener('pagehide',reset);
  const allowed=(u,domains)=>u.protocol==='https:'&&!u.username&&!u.password&&!u.port&&domains.some(d=>u.hostname===d||u.hostname.endsWith('.'+d));
  btn.addEventListener('click',async()=>{
-   if(objectURL){link.click();return}
-   if(pending){
-     const start=pending;pending=null;
-     btn.disabled=true;
-     try{await start()}finally{if(start.task===job){btn.disabled=false;btn.textContent=pending?'CONFIRM DOWNLOAD':objectURL?'SAVE MP4':'DOWNLOAD'}}
-     return
-   }
    reset();
    let u;
    try{
@@ -324,40 +323,37 @@ footer{text-align:center;padding:25px 20px 32px;color:#6e6268;font-size:9px;lett
      btn.textContent='LOADING PREVIEW…';
      await Promise.race([showCover(data,task).catch(()=>{}),new Promise(resolve=>setTimeout(resolve,6500))]);
      if(job!==task)return;
-     pending=async function save(){
-     if(!data.hdplay&&!confirm('HD is unavailable. The available MP4 may be lower quality. Save it unchanged anyway?')){
-       return
-     }
-
      const filename='TikTok-'+String(data.id||'video').replace(/[^0-9a-z_-]/gi,'')+'.mp4';
-     link.hidden=true;status('',true);
-     timer=setTimeout(()=>task.abort(),180000);
-     try{
-       const r=await fetch(media.href,{...options,priority:'high'});
-       if(r.status!==200)throw Error();
-       const blob=await r.blob();
-       if(await blob.slice(4,8).text()!=='ftyp')throw Error();
-       if(job!==task)return;
-       clearTimeout(timer);
-       link.removeAttribute('target');
-       objectURL=URL.createObjectURL(blob.type==='video/mp4'?blob:blob.slice(0,blob.size,'video/mp4'));
-       link.href=objectURL;link.download=filename;
-       link.textContent='Save MP4';
-       link.click();
-       status('',true);
-     }catch{
-       if(job!==task)return;
-       link.target='_blank';link.removeAttribute('download');link.href=media.href;link.textContent='Open video ↗';link.hidden=false;
-       status('Open the video and choose Save video as in your browser.');
-     }finally{clearTimeout(timer)}
-     };
-     pending.task=task;
-     {
-       link.removeAttribute('download');link.target='_blank';link.href=media.href;
+     link.href=media.href;link.target='_blank';link.removeAttribute('download');
+     link.hidden=false;link.textContent='Open source MP4 ↗';
+     direct.onclick=null;direct.removeAttribute('download');
+     if(!data.hdplay)status('HD unavailable. The available MP4 will be saved unchanged.');
+     if(streaming&&controlled()){
        direct.href=media.href;
-       btn.style.display='none';btn.after(direct);
-       if(!data.hdplay)status('HD unavailable.');
+       direct.onclick=e=>{
+         e.preventDefault();
+         if(!controlled()){manual();return}
+         const form=document.createElement('form');
+         form.method='POST';form.action=new URL('./save-mp4',location.href).href;
+         form.hidden=true;
+         for(const [name,value] of Object.entries({media:media.href,file:filename})){
+           const input=document.createElement('input');input.name=name;input.value=value;form.append(input);
+         }
+         document.body.append(form);form.submit();form.remove();
+       };
+     }else{
+       btn.textContent='PREPARING MP4…';
+       try{
+         const r=await fetch(media.href,{...options,priority:'high'});
+         if(r.status!==200)throw Error();
+         const blob=await r.blob();
+         if(await blob.slice(4,8).text()!=='ftyp')throw Error();
+         if(job!==task)return;
+         objectURL=URL.createObjectURL(blob.slice(0,blob.size,'video/mp4'));
+         direct.href=objectURL;direct.download=filename;
+       }catch{if(job===task)manual();return}
      }
+     btn.style.display='none';btn.after(direct);
    }catch{
      if(job!==task)return;
      status('',true);
@@ -367,7 +363,7 @@ footer{text-align:center;padding:25px 20px 32px;color:#6e6268;font-size:9px;lett
      link.hidden=false;
    }finally{
      clearTimeout(timer);
-     if(job===task){btn.disabled=false;btn.textContent=pending?'CONFIRM DOWNLOAD':'DOWNLOAD'}
+     if(job===task){btn.disabled=false;btn.textContent=direct.isConnected?'CONFIRM DOWNLOAD':'DOWNLOAD'}
    }
  });
 })();
